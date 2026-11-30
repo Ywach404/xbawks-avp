@@ -669,7 +669,7 @@ index 66cc710..9c98e5e 100644
  
          if (d->exiting) {
 diff --git a/hw/xbox/nv2a/pgraph/glsl/psh.c b/hw/xbox/nv2a/pgraph/glsl/psh.c
-index e9a7ab8..678c980 100644
+index e9a7ab8..b114655 100644
 --- a/hw/xbox/nv2a/pgraph/glsl/psh.c
 +++ b/hw/xbox/nv2a/pgraph/glsl/psh.c
 @@ -31,6 +31,20 @@
@@ -711,6 +711,14 @@ index e9a7ab8..678c980 100644
          mstring_append(
              clip, "if (zvalue < clipRange.z || clipRange.w < zvalue) {\n"
                    "  discard;\n"
+@@ -1116,7 +1130,6 @@ static MString* psh_convert(struct PixelShader *ps)
+     mstring_append(vars, "vec4 pT1 = vtxT1;\n");
+     mstring_append(vars, "vec4 pT2 = vtxT2;\n");
+     if (ps->state->point_sprite) {
+-        assert(!ps->state->rect_tex[3]);
+         mstring_append(vars, "vec4 pT3 = vec4(gl_PointCoord, 1.0, 1.0);\n");
+     } else {
+         mstring_append(vars, "vec4 pT3 = vtxT3;\n");
 diff --git a/hw/xbox/nv2a/pgraph/meson.build b/hw/xbox/nv2a/pgraph/meson.build
 index fc52f60..ca105c5 100644
 --- a/hw/xbox/nv2a/pgraph/meson.build
@@ -1064,7 +1072,7 @@ index 198f675..666c40a 100644
  
  #if HAVE_IOSURFACE_DISPLAY
 diff --git a/hw/xbox/nv2a/pgraph/vk/draw.c b/hw/xbox/nv2a/pgraph/vk/draw.c
-index f803e43..314be81 100644
+index f803e43..5fd8b1e 100644
 --- a/hw/xbox/nv2a/pgraph/vk/draw.c
 +++ b/hw/xbox/nv2a/pgraph/vk/draw.c
 @@ -18,6 +18,8 @@
@@ -1210,7 +1218,48 @@ index f803e43..314be81 100644
  
      snode->pipeline = pipeline;
      snode->layout = layout;
-@@ -1243,6 +1330,28 @@ const enum NV2A_PROF_COUNTERS_ENUM finish_reason_to_counter_enum[] = {
+@@ -1090,7 +1177,7 @@ static void bind_descriptor_sets(PGRAPHState *pg)
+ static void begin_query(PGRAPHVkState *r)
+ {
+     assert(r->in_command_buffer);
+-    assert(!r->in_render_pass);
++    assert(r->query_pool_reset || !r->in_render_pass);
+     assert(!r->query_in_flight);
+ 
+     // FIXME: We should handle this. Make the query buffer bigger, but at least
+@@ -1098,8 +1185,10 @@ static void begin_query(PGRAPHVkState *r)
+     assert(r->num_queries_in_flight < r->max_queries_in_flight);
+ 
+     nv2a_profile_inc_counter(NV2A_PROF_QUERY);
+-    vkCmdResetQueryPool(r->command_buffer, r->query_pool,
+-                        r->num_queries_in_flight, 1);
++    if (!r->query_pool_reset) {
++        vkCmdResetQueryPool(r->command_buffer, r->query_pool,
++                            r->num_queries_in_flight, 1);
++    }
+     vkCmdBeginQuery(r->command_buffer, r->query_pool, r->num_queries_in_flight,
+                     VK_QUERY_CONTROL_PRECISE_BIT);
+ 
+@@ -1111,7 +1200,7 @@ static void begin_query(PGRAPHVkState *r)
+ static void end_query(PGRAPHVkState *r)
+ {
+     assert(r->in_command_buffer);
+-    assert(!r->in_render_pass);
++    assert(r->query_pool_reset || !r->in_render_pass);
+     assert(r->query_in_flight);
+ 
+     vkCmdEndQuery(r->command_buffer, r->query_pool,
+@@ -1226,6 +1315,9 @@ static void begin_render_pass(PGRAPHState *pg)
+ static void end_render_pass(PGRAPHVkState *r)
+ {
+     if (r->in_render_pass) {
++        if (r->query_in_flight && r->query_pool_reset) {
++            end_query(r);
++        }
+         vkCmdEndRenderPass(r->command_buffer);
+         r->in_render_pass = false;
+     }
+@@ -1243,6 +1335,28 @@ const enum NV2A_PROF_COUNTERS_ENUM finish_reason_to_counter_enum[] = {
      [VK_FINISH_REASON_STALLED] = NV2A_PROF_FINISH_STALLED,
  };
  
@@ -1239,7 +1288,7 @@ index f803e43..314be81 100644
  void pgraph_vk_finish(PGRAPHState *pg, FinishReason finish_reason)
  {
      PGRAPHVkState *r = pg->vk_renderer_state;
-@@ -1250,7 +1359,14 @@ void pgraph_vk_finish(PGRAPHState *pg, FinishReason finish_reason)
+@@ -1250,7 +1364,14 @@ void pgraph_vk_finish(PGRAPHState *pg, FinishReason finish_reason)
      assert(!r->in_draw);
      assert(r->debug_depth == 0);
  
@@ -1254,7 +1303,7 @@ index f803e43..314be81 100644
          nv2a_profile_inc_counter(finish_reason_to_counter_enum[finish_reason]);
  
          if (r->in_render_pass) {
-@@ -1326,6 +1442,11 @@ void pgraph_vk_finish(PGRAPHState *pg, FinishReason finish_reason)
+@@ -1326,6 +1447,11 @@ void pgraph_vk_finish(PGRAPHState *pg, FinishReason finish_reason)
      pgraph_vk_process_pending_reports_internal(d);
  
      pgraph_vk_compute_finish_complete(r);
@@ -1266,7 +1315,74 @@ index f803e43..314be81 100644
  }
  
  void pgraph_vk_begin_command_buffer(PGRAPHState *pg)
-@@ -1534,6 +1655,9 @@ static void end_draw(PGRAPHState *pg)
+@@ -1341,6 +1467,20 @@ void pgraph_vk_begin_command_buffer(PGRAPHState *pg)
+                                   &command_buffer_begin_info));
+     r->command_buffer_start_time = pg->draw_time;
+     r->in_command_buffer = true;
++
++    /*
++     * Reset the whole query pool once per command buffer, so occlusion
++     * queries no longer end the render pass. On a tile GPU every pass
++     * boundary stores and reloads the tiles; Halo CE issues hundreds of
++     * queries a frame (upstream PR #2995). Documents/query-split brings
++     * back the old split for comparison.
++     */
++    extern int xemu_query_split;
++    r->query_pool_reset = !xemu_query_split && r->num_queries_in_flight == 0;
++    if (r->query_pool_reset) {
++        vkCmdResetQueryPool(r->command_buffer, r->query_pool, 0,
++                            r->max_queries_in_flight);
++    }
+ }
+ 
+ // FIXME: Refactor below
+@@ -1442,18 +1582,33 @@ static void begin_draw(PGRAPHState *pg)
+ 
+     assert(r->in_command_buffer);
+ 
++    bool must_bind_pipeline = r->pipeline_binding_changed;
++    bool split_pass_for_query = !r->query_pool_reset;
++
++    if (!split_pass_for_query && !pg->clearing && pg->zpass_pixel_count_enable &&
++        !r->in_render_pass) {
++        begin_render_pass(pg);
++        must_bind_pipeline = true;
++    }
++
+     // Visibility testing
+     if (!pg->clearing && pg->zpass_pixel_count_enable) {
+         if (r->new_query_needed && r->query_in_flight) {
+-            end_render_pass(r);
++            if (split_pass_for_query) {
++                end_render_pass(r);
++            }
+             end_query(r);
+         }
+         if (!r->query_in_flight) {
+-            end_render_pass(r);
++            if (split_pass_for_query) {
++                end_render_pass(r);
++            }
+             begin_query(r);
+         }
+     } else if (r->query_in_flight) {
+-        end_render_pass(r);
++        if (split_pass_for_query) {
++            end_render_pass(r);
++        }
+         end_query(r);
+     }
+ 
+@@ -1461,8 +1616,6 @@ static void begin_draw(PGRAPHState *pg)
+         end_render_pass(r);
+     }
+ 
+-    bool must_bind_pipeline = r->pipeline_binding_changed;
+-
+     if (!r->in_render_pass) {
+         begin_render_pass(pg);
+         must_bind_pipeline = true;
+@@ -1534,6 +1687,9 @@ static void end_draw(PGRAPHState *pg)
          end_render_pass(r);
      }
  
@@ -1276,7 +1392,7 @@ index f803e43..314be81 100644
      r->in_draw = false;
  }
  
-@@ -1663,11 +1787,52 @@ static void sync_vertex_ram_buffer(PGRAPHState *pg)
+@@ -1663,11 +1819,52 @@ static void sync_vertex_ram_buffer(PGRAPHState *pg)
          if (memory_region_test_and_clear_dirty(d->vram, addr, size,
                                                 DIRTY_MEMORY_NV2A)) {
              NV2A_VK_DPRINTF("Memory dirty. Synchronizing...");
@@ -1329,7 +1445,7 @@ index f803e43..314be81 100644
      r->num_vertex_ram_buffer_syncs = 0;
  
      NV2A_VK_DGROUP_END();
-@@ -1940,6 +2105,33 @@ typedef struct VertexBufferRemap {
+@@ -1940,6 +2137,33 @@ typedef struct VertexBufferRemap {
      } map[NV2A_VERTEXSHADER_ATTRIBUTES];
  } VertexBufferRemap;
  
@@ -1363,7 +1479,7 @@ index f803e43..314be81 100644
  static VertexBufferRemap remap_unaligned_attributes(PGRAPHState *pg,
                                                      uint32_t num_vertices)
  {
-@@ -1947,6 +2139,8 @@ static VertexBufferRemap remap_unaligned_attributes(PGRAPHState *pg,
+@@ -1947,6 +2171,8 @@ static VertexBufferRemap remap_unaligned_attributes(PGRAPHState *pg,
  
      VertexBufferRemap remap = {0};
  
@@ -1372,7 +1488,7 @@ index f803e43..314be81 100644
      VkDeviceAddress output_offset = 0;
  
      for (int attr_id = 0; attr_id < NV2A_VERTEXSHADER_ATTRIBUTES; attr_id++) {
-@@ -1991,6 +2185,9 @@ static VertexBufferRemap remap_unaligned_attributes(PGRAPHState *pg,
+@@ -1991,6 +2217,9 @@ static VertexBufferRemap remap_unaligned_attributes(PGRAPHState *pg,
      }
  
      remap.buffer_space_required = output_offset;
@@ -1718,7 +1834,7 @@ index d69a31a..0a930fc 100644
 +}
 +
 diff --git a/hw/xbox/nv2a/pgraph/vk/renderer.h b/hw/xbox/nv2a/pgraph/vk/renderer.h
-index 9d8fefe..3dc6f2f 100644
+index 9d8fefe..47f3fab 100644
 --- a/hw/xbox/nv2a/pgraph/vk/renderer.h
 +++ b/hw/xbox/nv2a/pgraph/vk/renderer.h
 @@ -44,7 +44,17 @@
@@ -1887,7 +2003,7 @@ index 9d8fefe..3dc6f2f 100644
      bool download_dirty_surfaces_pending;
      QemuEvent dirty_surfaces_download_complete; // common
  
-@@ -436,7 +536,18 @@ typedef struct PGRAPHVkState {
+@@ -436,8 +536,22 @@ typedef struct PGRAPHVkState {
      VkQueryPool query_pool;
      int max_queries_in_flight; // FIXME: Move out to constant
      int num_queries_in_flight;
@@ -1904,9 +2020,13 @@ index 9d8fefe..3dc6f2f 100644
 +    int64_t idle_since_ns;          /* when the queue was first seen idle in its current state */
 +    unsigned long wait_gap_hist[7]; /* idle gap at each waiting drain: <2,<4,<8,<16,<32,<64,more ms */
      bool query_in_flight;
++    /* The whole query pool was reset when this command buffer began, so
++     * queries may begin and end inside a render pass (upstream PR #2995). */
++    bool query_pool_reset;
      uint32_t zpass_pixel_count_result;
      QSIMPLEQ_HEAD(, QueryReport) report_queue; // FIXME: Statically allocate
-@@ -502,7 +613,17 @@ VkDeviceSize pgraph_vk_append_to_buffer(PGRAPHState *pg, int index, void **data,
+ 
+@@ -502,7 +616,17 @@ VkDeviceSize pgraph_vk_append_to_buffer(PGRAPHState *pg, int index, void **data,
  void pgraph_vk_init_command_buffers(PGRAPHState *pg);
  void pgraph_vk_finalize_command_buffers(PGRAPHState *pg);
  VkCommandBuffer pgraph_vk_begin_single_time_commands(PGRAPHState *pg);
@@ -1925,7 +2045,7 @@ index 9d8fefe..3dc6f2f 100644
  
  // image.c
  void pgraph_vk_transition_image_layout(PGRAPHState *pg, VkCommandBuffer cmd,
-@@ -517,6 +638,9 @@ void pgraph_vk_bind_vertex_attributes(NV2AState *d, unsigned int min_element,
+@@ -517,6 +641,9 @@ void pgraph_vk_bind_vertex_attributes(NV2AState *d, unsigned int min_element,
                                        unsigned int inline_stride,
                                        unsigned int provoking_element);
  void pgraph_vk_bind_vertex_attributes_inline(NV2AState *d);
@@ -1935,7 +2055,7 @@ index 9d8fefe..3dc6f2f 100644
  void pgraph_vk_update_vertex_ram_buffer(PGRAPHState *pg, hwaddr offset, void *data,
                                      VkDeviceSize size);
  VkDeviceSize pgraph_vk_update_index_buffer(PGRAPHState *pg, void *data,
-@@ -535,6 +659,9 @@ void pgraph_vk_surface_flush(NV2AState *d);
+@@ -535,6 +662,9 @@ void pgraph_vk_surface_flush(NV2AState *d);
  void pgraph_vk_process_pending_downloads(NV2AState *d);
  void pgraph_vk_surface_download_if_dirty(NV2AState *d, SurfaceBinding *surface);
  SurfaceBinding *pgraph_vk_surface_get_within(NV2AState *d, hwaddr addr);
@@ -1945,7 +2065,7 @@ index 9d8fefe..3dc6f2f 100644
  void pgraph_vk_wait_for_surface_download(SurfaceBinding *e);
  void pgraph_vk_download_dirty_surfaces(NV2AState *d);
  unsigned int pgraph_vk_mark_surfaces_in_range_for_upload(NV2AState *d,
-@@ -588,7 +715,25 @@ void pgraph_vk_finalize_reports(PGRAPHState *pg);
+@@ -588,7 +718,25 @@ void pgraph_vk_finalize_reports(PGRAPHState *pg);
  void pgraph_vk_clear_report_value(NV2AState *d);
  void pgraph_vk_get_report(NV2AState *d, uint32_t parameter);
  void pgraph_vk_process_pending_reports(NV2AState *d);
@@ -9186,10 +9306,10 @@ index 0000000..1dd3732
 +}
 diff --git a/ui/xemu-host.c b/ui/xemu-host.c
 new file mode 100644
-index 0000000..a886064
+index 0000000..e0ce0e0
 --- /dev/null
 +++ b/ui/xemu-host.c
-@@ -0,0 +1,2008 @@
+@@ -0,0 +1,2017 @@
 +/*
 + * xemu-host.c -- the emulator without a desktop.
 + *
@@ -9627,6 +9747,9 @@ index 0000000..a886064
 +
 +/* Halo's square radar, A/B bits; see vk/texture.c and vk/instance.c. */
 +int xemu_mask_fix;
++
++/* Occlusion queries split the render pass again when set; see vk/draw.c. */
++int xemu_query_split;
 +
 +/*
 + * The Xbox start-up animation, as a switch in the picker. xemu keeps it as
@@ -10281,6 +10404,12 @@ index 0000000..a886064
 +            if (g_file_get_contents(mp, &mc, NULL, NULL)) {
 +                xemu_mask_fix = atoi(mc);
 +            }
++        }
++        {
++            g_autofree char *qp = g_strdup_printf("%s/Documents/query-split", getenv("HOME"));
++            xemu_query_split = g_file_test(qp, G_FILE_TEST_EXISTS);
++            fprintf(stderr, "[host] occlusion queries: %s\n",
++                    xemu_query_split ? "split the render pass (old)" : "inside the render pass");
 +        }
 +        /* Pusher pacing experiment: Documents/pace holds KB per ms. */
 +        extern unsigned xemu_pace_kb_per_ms;
