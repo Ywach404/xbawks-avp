@@ -941,7 +941,7 @@ index 70a0ca8..ead4fb8 100644
  
      bool flush_pending;
 diff --git a/hw/xbox/nv2a/pgraph/vk/buffer.c b/hw/xbox/nv2a/pgraph/vk/buffer.c
-index d87c875..122d16f 100644
+index d87c875..a67b3ac 100644
 --- a/hw/xbox/nv2a/pgraph/vk/buffer.c
 +++ b/hw/xbox/nv2a/pgraph/vk/buffer.c
 @@ -18,6 +18,9 @@
@@ -954,9 +954,11 @@ index d87c875..122d16f 100644
  
  static void create_buffer(PGRAPHState *pg, StorageBuffer *buffer)
  {
-@@ -76,7 +79,16 @@ void pgraph_vk_init_buffers(NV2AState *d)
+@@ -75,8 +78,18 @@ void pgraph_vk_init_buffers(NV2AState *d)
+     r->storage_buffers[BUFFER_COMPUTE_DST] = (StorageBuffer){
          .alloc_info = device_alloc_create_info,
          .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT |
++                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
 +#if (defined(__APPLE__) && (TARGET_OS_VISION || TARGET_OS_IOS))
 +        /*
@@ -971,7 +973,7 @@ index d87c875..122d16f 100644
      };
  
      r->storage_buffers[BUFFER_COMPUTE_SRC] = (StorageBuffer){
-@@ -108,6 +120,8 @@ void pgraph_vk_init_buffers(NV2AState *d)
+@@ -108,6 +121,8 @@ void pgraph_vk_init_buffers(NV2AState *d)
  
      r->bitmap_size = memory_region_size(d->vram) / 4096;
      r->uploaded_bitmap = bitmap_new(r->bitmap_size);
@@ -980,7 +982,7 @@ index d87c875..122d16f 100644
      bitmap_clear(r->uploaded_bitmap, 0, r->bitmap_size);
  
      r->storage_buffers[BUFFER_VERTEX_INLINE] = (StorageBuffer){
-@@ -128,7 +142,15 @@ void pgraph_vk_init_buffers(NV2AState *d)
+@@ -128,7 +143,15 @@ void pgraph_vk_init_buffers(NV2AState *d)
          .alloc_info = device_alloc_create_info,
          .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                   VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
@@ -997,7 +999,7 @@ index d87c875..122d16f 100644
      };
  
      r->storage_buffers[BUFFER_UNIFORM_STAGING] = (StorageBuffer){
-@@ -169,6 +191,10 @@ void pgraph_vk_finalize_buffers(NV2AState *d)
+@@ -169,6 +192,10 @@ void pgraph_vk_finalize_buffers(NV2AState *d)
  
      g_free(r->uploaded_bitmap);
      r->uploaded_bitmap = NULL;
@@ -1572,7 +1574,7 @@ index cbda578..2ec96d6 100644
          pgraph_vk_gpu_properties.no_geometry_shader = true;
          fprintf(stderr, "VK: no geometry shader support, using fast depth\n");
 diff --git a/hw/xbox/nv2a/pgraph/vk/instance.c b/hw/xbox/nv2a/pgraph/vk/instance.c
-index 430a40b..095a424 100644
+index 430a40b..430a4e3 100644
 --- a/hw/xbox/nv2a/pgraph/vk/instance.c
 +++ b/hw/xbox/nv2a/pgraph/vk/instance.c
 @@ -160,6 +160,7 @@ add_optional_instance_extension_names(PGRAPHState *pg,
@@ -1647,7 +1649,7 @@ index 430a40b..095a424 100644
      result = vkCreateInstance(&create_info, NULL, &r->instance);
      if (result != VK_SUCCESS) {
          error_setg(errp, "Failed to create instance (%d)", result);
-@@ -391,6 +429,8 @@ static void add_optional_device_extension_names(
+@@ -391,11 +429,17 @@ static void add_optional_device_extension_names(
      r->custom_border_color_extension_enabled =
          add_extension_if_available(available_extensions, enabled_extension_names,
                                     VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
@@ -1656,6 +1658,52 @@ index 430a40b..095a424 100644
  
      r->memory_budget_extension_enabled = add_extension_if_available(
          available_extensions, enabled_extension_names,
+         VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+ 
++    r->demote_to_helper_extension_enabled = add_extension_if_available(
++        available_extensions, enabled_extension_names,
++        VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME);
++
+     /* Must be enabled when supported (e.g. MoltenVK) */
+     if (is_extension_available(available_extensions,
+                                VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) {
+@@ -667,6 +711,36 @@ static bool create_logical_device(PGRAPHState *pg, Error **errp)
+         next_struct = &custom_border_features;
+     }
+ 
++    VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures demote_features;
++    bool demote_enabled = false;
++    if (r->device_props.apiVersion >= VK_API_VERSION_1_3 ||
++        r->demote_to_helper_extension_enabled) {
++        VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures supported = {
++            .sType =
++                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES,
++        };
++        VkPhysicalDeviceFeatures2 features2 = {
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
++            .pNext = &supported,
++        };
++
++        vkGetPhysicalDeviceFeatures2(r->physical_device, &features2);
++        if (supported.shaderDemoteToHelperInvocation) {
++            demote_features =
++                (VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures){
++                    .sType =
++                        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES,
++                    .shaderDemoteToHelperInvocation = VK_TRUE,
++                    .pNext = next_struct,
++                };
++            next_struct = &demote_features;
++            demote_enabled = true;
++        }
++    }
++    fprintf(stderr, "[vk] demote to helper invocation: %s (EXT %s)\n",
++            demote_enabled ? "enabled" : "not enabled",
++            r->demote_to_helper_extension_enabled ? "on" : "off");
++
+     VkDeviceCreateInfo device_create_info = {
+         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+         .queueCreateInfoCount = 1,
 diff --git a/hw/xbox/nv2a/pgraph/vk/meson.build b/hw/xbox/nv2a/pgraph/vk/meson.build
 index 668a8ff..b311510 100644
 --- a/hw/xbox/nv2a/pgraph/vk/meson.build
@@ -1834,7 +1882,7 @@ index d69a31a..0a930fc 100644
 +}
 +
 diff --git a/hw/xbox/nv2a/pgraph/vk/renderer.h b/hw/xbox/nv2a/pgraph/vk/renderer.h
-index 9d8fefe..47f3fab 100644
+index 9d8fefe..7259888 100644
 --- a/hw/xbox/nv2a/pgraph/vk/renderer.h
 +++ b/hw/xbox/nv2a/pgraph/vk/renderer.h
 @@ -44,7 +44,17 @@
@@ -1892,7 +1940,15 @@ index 9d8fefe..47f3fab 100644
      int descriptor_set_index;
      VkPipelineLayout pipeline_layout;
      Lru pipeline_cache;
-@@ -368,7 +389,8 @@ typedef struct PGRAPHVkState {
+@@ -346,6 +367,7 @@ typedef struct PGRAPHVkState {
+     bool portability_enumeration_extension_enabled;
+     bool custom_border_color_extension_enabled;
+     bool memory_budget_extension_enabled;
++    bool demote_to_helper_extension_enabled;
+ 
+     VkPhysicalDevice physical_device;
+     VkPhysicalDeviceFeatures enabled_physical_device_features;
+@@ -368,7 +390,8 @@ typedef struct PGRAPHVkState {
      VkCommandBuffer aux_command_buffer;
      bool in_aux_command_buffer;
  
@@ -1902,7 +1958,7 @@ index 9d8fefe..47f3fab 100644
      int framebuffer_index;
      bool framebuffer_dirty;
  
-@@ -385,7 +407,15 @@ typedef struct PGRAPHVkState {
+@@ -385,7 +408,15 @@ typedef struct PGRAPHVkState {
  
      VkDescriptorPool descriptor_pool;
      VkDescriptorSetLayout descriptor_set_layout;
@@ -1919,7 +1975,7 @@ index 9d8fefe..47f3fab 100644
      int descriptor_set_index;
  
      StorageBuffer storage_buffers[BUFFER_COUNT];
-@@ -393,6 +423,56 @@ typedef struct PGRAPHVkState {
+@@ -393,6 +424,56 @@ typedef struct PGRAPHVkState {
      MemorySyncRequirement vertex_ram_buffer_syncs[NV2A_VERTEXSHADER_ATTRIBUTES];
      size_t num_vertex_ram_buffer_syncs;
      unsigned long *uploaded_bitmap;
@@ -1976,7 +2032,7 @@ index 9d8fefe..47f3fab 100644
      size_t bitmap_size;
  
      VkVertexInputAttributeDescription vertex_attribute_descriptions[NV2A_VERTEXSHADER_ATTRIBUTES];
-@@ -408,6 +488,26 @@ typedef struct PGRAPHVkState {
+@@ -408,6 +489,26 @@ typedef struct PGRAPHVkState {
      SurfaceBinding *color_binding, *zeta_binding;
      bool downloads_pending;
      QemuEvent downloads_complete;
@@ -2003,7 +2059,7 @@ index 9d8fefe..47f3fab 100644
      bool download_dirty_surfaces_pending;
      QemuEvent dirty_surfaces_download_complete; // common
  
-@@ -436,8 +536,22 @@ typedef struct PGRAPHVkState {
+@@ -436,8 +537,22 @@ typedef struct PGRAPHVkState {
      VkQueryPool query_pool;
      int max_queries_in_flight; // FIXME: Move out to constant
      int num_queries_in_flight;
@@ -2026,7 +2082,7 @@ index 9d8fefe..47f3fab 100644
      uint32_t zpass_pixel_count_result;
      QSIMPLEQ_HEAD(, QueryReport) report_queue; // FIXME: Statically allocate
  
-@@ -502,7 +616,17 @@ VkDeviceSize pgraph_vk_append_to_buffer(PGRAPHState *pg, int index, void **data,
+@@ -502,7 +617,17 @@ VkDeviceSize pgraph_vk_append_to_buffer(PGRAPHState *pg, int index, void **data,
  void pgraph_vk_init_command_buffers(PGRAPHState *pg);
  void pgraph_vk_finalize_command_buffers(PGRAPHState *pg);
  VkCommandBuffer pgraph_vk_begin_single_time_commands(PGRAPHState *pg);
@@ -2045,7 +2101,7 @@ index 9d8fefe..47f3fab 100644
  
  // image.c
  void pgraph_vk_transition_image_layout(PGRAPHState *pg, VkCommandBuffer cmd,
-@@ -517,6 +641,9 @@ void pgraph_vk_bind_vertex_attributes(NV2AState *d, unsigned int min_element,
+@@ -517,6 +642,9 @@ void pgraph_vk_bind_vertex_attributes(NV2AState *d, unsigned int min_element,
                                        unsigned int inline_stride,
                                        unsigned int provoking_element);
  void pgraph_vk_bind_vertex_attributes_inline(NV2AState *d);
@@ -2055,7 +2111,7 @@ index 9d8fefe..47f3fab 100644
  void pgraph_vk_update_vertex_ram_buffer(PGRAPHState *pg, hwaddr offset, void *data,
                                      VkDeviceSize size);
  VkDeviceSize pgraph_vk_update_index_buffer(PGRAPHState *pg, void *data,
-@@ -535,6 +662,9 @@ void pgraph_vk_surface_flush(NV2AState *d);
+@@ -535,6 +663,9 @@ void pgraph_vk_surface_flush(NV2AState *d);
  void pgraph_vk_process_pending_downloads(NV2AState *d);
  void pgraph_vk_surface_download_if_dirty(NV2AState *d, SurfaceBinding *surface);
  SurfaceBinding *pgraph_vk_surface_get_within(NV2AState *d, hwaddr addr);
@@ -2065,7 +2121,7 @@ index 9d8fefe..47f3fab 100644
  void pgraph_vk_wait_for_surface_download(SurfaceBinding *e);
  void pgraph_vk_download_dirty_surfaces(NV2AState *d);
  unsigned int pgraph_vk_mark_surfaces_in_range_for_upload(NV2AState *d,
-@@ -588,7 +718,25 @@ void pgraph_vk_finalize_reports(PGRAPHState *pg);
+@@ -588,7 +719,25 @@ void pgraph_vk_finalize_reports(PGRAPHState *pg);
  void pgraph_vk_clear_report_value(NV2AState *d);
  void pgraph_vk_get_report(NV2AState *d, uint32_t parameter);
  void pgraph_vk_process_pending_reports(NV2AState *d);
